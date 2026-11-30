@@ -10794,7 +10794,12 @@ function renderDeptProjectRollup() {
     }
     const usd = (n) => '$' + Math.round(n).toLocaleString('en-US');
     const mach = (r) => r.machine ? ' · ' + String(r.machine).replace(/machine\s*/i, 'M').replace(/^chamber\s*/i, 'Ch ') : '';
-    const mode =(() => { try { const v = localStorage.getItem('sdcFinMoneyMode'); return v === 'pct' || v === 'both' ? v : 'amt'; } catch (_) { return 'amt'; } })();
+    // Dollars are for the ELT. For everyone else the server sends none and
+    // marks the rows 'hidden' — the grid is then percent only: no $ / Both
+    // switch, no Job total / Left to invoice, no dollar totals.
+    const moneyHidden = financials.some(r => r.money_kind === 'hidden');
+    const mode = moneyHidden ? 'pct' : (() => { try { const v = localStorage.getItem('sdcFinMoneyMode'); return v === 'pct' || v === 'both' ? v : 'amt'; } catch (_) { return 'amt'; } })();
+    const sumPct = (list) => { const n = Math.round(list.reduce((s, r) => s + (Number(r.percent) || 0), 0) * 100) / 100; return n > 0 ? `${n}%` : '—'; };
 
     const byProj = new Map();
     cellRows.forEach(r => { if (!byProj.has(r.project)) byProj.set(r.project, []); byProj.get(r.project).push(r); });
@@ -10807,7 +10812,7 @@ function renderDeptProjectRollup() {
       // Job total / Left to invoice cover the WHOLE job, not just the months
       // in view, so a From / To range never shrinks them.
       const allRows = financials.filter(r => r.project === p && finMoney(r).kind !== 'dup');
-      const hasPrice = !allRows.some(r => Number(r.percent) > 0 && finMoney(r).kind == null);
+      const hasPrice = moneyHidden || !allRows.some(r => Number(r.percent) > 0 && finMoney(r).kind == null);
       let jobTotal = 0, jobLeft = 0;
       allRows.forEach(r => { const a = finMoney(r).amount || 0; jobTotal += a; if (!r.paid) jobLeft += a; });
       const cells = months.map(m => {
@@ -10830,14 +10835,16 @@ function renderDeptProjectRollup() {
             <span class="fm-dot"></span>
             <span class="fm-ev-name">${pct ? `<span class="fm-pct">${pct} </span>` : ''}${escapeHtml(nm)}</span>
             <span class="fm-ev-date">${escapeHtml(fmtDate(r.due_date))}</span>
-            <span class="fm-ev-money fm-amt">${escapeHtml(money || '—')}</span>
+            ${moneyHidden ? '' : `<span class="fm-ev-money fm-amt">${escapeHtml(money || '—')}</span>`}
           </div>`;
         }).join('');
         const key = `${p}|${m}`;
         return `<td class="fm-cell ${tone}${_finOpen.has(key) ? ' is-open' : ''}" data-key="${escapeHtml(key)}">
           <div class="fm-sum" role="button" tabindex="0" title="Show the ${evs.length} milestone${evs.length === 1 ? '' : 's'}">
             <span class="fm-caret">▸</span>
-            <span class="fm-sum-money fm-amt">${hasPrice ? usd(sum) : '—'}</span>
+            ${moneyHidden
+              ? `<span class="fm-sum-pct">${sumPct(evs)}</span>`
+              : `<span class="fm-sum-money fm-amt">${hasPrice ? usd(sum) : '—'}</span>`}
             <span class="fm-sum-n">${evs.length} event${evs.length === 1 ? '' : 's'}</span>
           </div>
           <div class="fm-list">${list}</div>
@@ -10847,8 +10854,8 @@ function renderDeptProjectRollup() {
       return `<tr class="fm-row" data-project="${escapeHtml(p)}">
         <th scope="row" class="fm-proj pdash-fintl-projlink" title="${escapeHtml(p)} — open this project">${escapeHtml(p)}${flag}</th>
         ${cells}
-        <td class="fm-job fm-amt">${hasPrice ? usd(jobTotal) : '—'}</td>
-        <td class="fm-job fm-amt">${hasPrice ? usd(jobLeft) : '—'}</td>
+        ${moneyHidden ? '' : `<td class="fm-job fm-amt">${hasPrice ? usd(jobTotal) : '—'}</td>
+        <td class="fm-job fm-amt">${hasPrice ? usd(jobLeft) : '—'}</td>`}
       </tr>`;
     }).join('');
 
@@ -10858,18 +10865,20 @@ function renderDeptProjectRollup() {
     }).join('');
     const totalCells = months.map(m => {
       const t = monthTotals.get(m);
+      if (moneyHidden) return t.n ? `<td class="fm-tot"><span class="fm-tot-n">${t.n} event${t.n === 1 ? '' : 's'}</span></td>` : '<td class="fm-tot is-empty"></td>';
       return t.n
         ? `<td class="fm-tot"><span class="fm-amt"><strong>${usd(t.amt)}</strong>${t.paid ? `<span class="fm-tot-paid">${usd(t.paid)} paid</span>` : ''}</span><span class="fm-tot-n">${t.n} event${t.n === 1 ? '' : 's'}</span></td>`
         : '<td class="fm-tot is-empty"></td>';
     }).join('');
     const PROJ_W = 250, MONTH_W = 205, JOB_W = 136;
-    const colgroup = `<colgroup><col style="width:${PROJ_W}px">${months.map(() => `<col style="width:${MONTH_W}px">`).join('')}<col style="width:${JOB_W}px"><col style="width:${JOB_W}px"></colgroup>`;
+    const jobCols = moneyHidden ? 0 : 2;
+    const colgroup = `<colgroup><col style="width:${PROJ_W}px">${months.map(() => `<col style="width:${MONTH_W}px">`).join('')}${`<col style="width:${JOB_W}px">`.repeat(jobCols)}</colgroup>`;
     const seg = (k, label, tip) => `<button type="button" class="fm-seg${mode === k ? ' is-on' : ''}" data-fm-mode="${k}" title="${tip}">${label}</button>`;
     return `<div class="pdash-fin-controls">
         ${_pdashFinMonthControls(finMonthFrom, finMonthTo)}
-        <span class="fm-ctl">
+        ${moneyHidden ? '' : `<span class="fm-ctl">
           ${seg('amt', '$ Amount', 'Show what each milestone invoices')}${seg('pct', '% Share', 'Show each milestone billing percent')}${seg('both', 'Both', 'Show amount and percent')}
-        </span>
+        </span>`}
         <button type="button" class="fm-seg" data-fm-expand="1" title="Open every month cell">Expand all</button>
         <button type="button" class="fm-seg" data-fm-expand="0" title="Close every month cell">Collapse all</button>
         <span class="fm-search">
@@ -10879,11 +10888,11 @@ function renderDeptProjectRollup() {
         </span>
       </div>
       <div class="fm-scroll" data-range-key="${escapeHtml(finMonthFrom + '|' + finMonthTo)}">
-        <table class="fm-grid fm-mode-${mode}" style="min-width:${PROJ_W + months.length * MONTH_W + 2 * JOB_W}px">
+        <table class="fm-grid fm-mode-${mode}" style="min-width:${PROJ_W + months.length * MONTH_W + jobCols * JOB_W}px">
           ${colgroup}
-          <thead><tr><th class="fm-proj fm-corner">Project</th>${head}<th class="fm-jobhead">Job total</th><th class="fm-jobhead">Left to invoice</th></tr></thead>
+          <thead><tr><th class="fm-proj fm-corner">Project</th>${head}${moneyHidden ? '' : '<th class="fm-jobhead">Job total</th><th class="fm-jobhead">Left to invoice</th>'}</tr></thead>
           <tbody>${bodyRows}</tbody>
-          <tfoot><tr><th class="fm-proj">All jobs — per month</th>${totalCells}<td class="fm-tot"></td><td class="fm-tot"></td></tr></tfoot>
+          <tfoot><tr><th class="fm-proj">All jobs — per month</th>${totalCells}${'<td class="fm-tot"></td>'.repeat(jobCols)}</tr></tfoot>
         </table>
       </div>`;
   })();

@@ -2,6 +2,7 @@
 const { customerScope } = require('../lib/customerScope');
 const { Router } = require('express');
 const PortalCalc = require('../public/portalCalc');
+const { canSeeMoney, hideMoney } = require('../lib/moneyAccess');
 
 // 'machine' — per-machine payment terms on multi-machine projects (M1/M2/…);
 // NULL/'' means M1 / single-machine (legacy rows keep working untouched).
@@ -72,12 +73,15 @@ module.exports = function createRouter(deps) {
       const [rows] = project
         ? await pool.query(`SELECT * FROM project_financials WHERE project = ?${archFilter} ORDER BY sort_order, id`, [project])
         : await pool.query(`SELECT * FROM project_financials WHERE 1 = 1${archFilter} ORDER BY project, sort_order, id`);
-      // Staff get each milestone's dollars; the sales price behind them never
-      // leaves the server. Customers see no money here (their portal shows
-      // percent only), so they are left out.
-      if (!req.shareCustomer && !req.shareProject) {
-        try { await attachMilestoneMoney(rows); } catch (_) { /* amounts just stay blank */ }
-      }
+      // Dollars go to the ELT only (lib/moneyAccess.js). A milestone's dollars
+      // are percent × sales price, so the dollars and the percent together
+      // ARE the sales price — everyone else, staff and customers alike, gets
+      // percent and nothing a price can be worked back out of.
+      // The amounts are still worked out for everyone, because that is what
+      // marks a repeated job-level milestone ('dup') and the grid leaves those
+      // out; hideMoney then removes every figure and keeps only that mark.
+      try { await attachMilestoneMoney(rows); } catch (_) { /* amounts just stay blank */ }
+      if (!(await canSeeMoney(req, pool))) hideMoney(rows);
       res.json(rows);
     } catch (e) { res.status(503).json({ error: e.message }); }
   });
@@ -128,6 +132,9 @@ module.exports = function createRouter(deps) {
       const project = (req.body.project || '').toString().trim();
       if (!project) return res.status(400).json({ error: 'project required' });
       const name = (req.body.name || '').toString().trim();
+      // Someone who is not shown the amount cannot set it either.
+      const seesMoney = await canSeeMoney(req, pool);
+      if (!seesMoney) delete req.body.amount;
       const [[maxRow]] = await pool.query('SELECT COALESCE(MAX(sort_order), -1) AS m FROM project_financials WHERE project = ?', [project]);
       const [result] = await pool.query(
         'INSERT INTO project_financials (project, name, percent, amount, due_date, paid, predecessors, sync_to_anchor, sort_order, machine) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -142,7 +149,7 @@ module.exports = function createRouter(deps) {
          req.body.machine || null]
       );
       const [[row]] = await pool.query('SELECT * FROM project_financials WHERE id = ?', [result.insertId]);
-      res.json(row);
+      res.json(seesMoney ? row : hideMoney(row));
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
@@ -151,8 +158,13 @@ module.exports = function createRouter(deps) {
       const id = Number(req.params.id);
       const [[existing]] = await pool.query('SELECT * FROM project_financials WHERE id = ?', [id]);
       if (!existing) return res.status(404).json({ error: 'not found' });
+      // Someone who is not shown the amount cannot change it — and a page
+      // that echoes back the blank it was sent must not wipe the stored one.
+      const seesMoney = await canSeeMoney(req, pool);
+      const scrub = (r) => (seesMoney ? r : hideMoney(r));
       const updates = {};
       for (const f of FIN_FIELDS) {
+        if (f === 'amount' && !seesMoney) continue;
         if (f in req.body) {
           if (f === 'paid' || f === 'sent') updates[f] = req.body[f] ? 1 : 0;
           else if (f === 'percent' || f === 'amount' || f === 'terms_days') updates[f] = req.body[f] == null ? null : Number(req.body[f]);
@@ -161,11 +173,11 @@ module.exports = function createRouter(deps) {
           else updates[f] = req.body[f] || null;
         }
       }
-      if (Object.keys(updates).length === 0) return res.json(existing);
+      if (Object.keys(updates).length === 0) return res.json(scrub(existing));
       const setClause = Object.keys(updates).map(k => `${k} = ?`).join(', ');
       await pool.query(`UPDATE project_financials SET ${setClause} WHERE id = ?`, [...Object.values(updates), id]);
       const [[row]] = await pool.query('SELECT * FROM project_financials WHERE id = ?', [id]);
-      res.json(row);
+      res.json(scrub(row));
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 

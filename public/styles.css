@@ -18660,6 +18660,12 @@ body.seclink-pick-mode #tasks-tbody tr[data-id]:hover td { background: #eaf3fc; 
 .fm-mode-pct .fm-amt { display: none; }
 .fm-mode-pct .fm-sum-money { display: none; }
 .fm-mode-pct .fm-sum-n { margin-left: 0; font-size: var(--fs-md); color: inherit; font-weight: 700; }
+/* Percent-only grid (dollars are ELT-only): the month's percent takes the
+   place of the dollar figure, and the event count goes back to the right. */
+.fm-sum-pct { font-weight: 700; font-variant-numeric: tabular-nums; color: #1d4ed8; }
+.fm-cell.is-paid .fm-sum-pct { color: #15803d; }
+.fm-cell.is-overdue .fm-sum-pct { color: #dc2626; }
+.fm-sum-pct + .fm-sum-n { margin-left: auto; font-size: var(--fs-xs); color: var(--text-muted, #64748b); font-weight: 400; }
 
 /* Per-month totals pinned to the bottom of the scroll box. */
 .fm-grid tfoot th, .fm-grid tfoot td { position: sticky; bottom: 0; z-index: 2; background: #eef4fa; border-top: 2px solid #0d1f3c; padding: 8px 10px; }
